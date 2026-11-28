@@ -82,7 +82,8 @@ function startJob(prompt, model) {
     git clean -fd
     set +e
     echo "[runner] claude $(claude --version 2>&1) in $(pwd)"
-    NODE_OPTIONS="--max-old-space-size=380" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
+    mkdir -p "$CLAUDE_HOME"
+    HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=380" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
     CODE=$?
     # Safety net: push anything Claude left uncommitted or unpushed.
     if [ -n "$(git status --porcelain)" ]; then
@@ -110,6 +111,9 @@ function startJob(prompt, model) {
       ANTHROPIC_SMALL_FAST_MODEL: process.env.ANTHROPIC_SMALL_FAST_MODEL || 'claude-haiku-5.5',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || 'claude-haiku-5.5',
       DISABLE_AUTOUPDATER: '1',
+      // Clean home: Render's own ~/.bashrc changes into the runner folder, which
+      // would make Claude Code's Bash tool start outside NEO-BOT.
+      CLAUDE_HOME: path.join(WORK_DIR, 'claude-home'),
       DISABLE_TELEMETRY: '1',
     },
   });
