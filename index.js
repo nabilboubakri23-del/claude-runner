@@ -119,6 +119,11 @@ function startJob(prompt, model, provider) {
       ...(provider === 'fallback' ? { ANTHROPIC_CUSTOM_HEADERS: 'x-runner-route: fallback' } : {}),
       ANTHROPIC_SMALL_FAST_MODEL: process.env.ANTHROPIC_SMALL_FAST_MODEL || 'claude-haiku-5.5',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || 'claude-haiku-5.5',
+      // Claude Code 2.x defaults sub-agents to Opus/Sonnet; keep them on the job model.
+      ANTHROPIC_DEFAULT_OPUS_MODEL: selectedModel,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: selectedModel,
+      CLAUDE_CODE_SUBAGENT_MODEL: selectedModel,
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_AUTOUPDATER: '1',
       // Clean home: Render's own ~/.bashrc changes into the runner folder, which
       // would make Claude Code's Bash tool start outside NEO-BOT.
