@@ -149,7 +149,7 @@ http.createServer((req, res) => {
   if (req.method === 'GET' && url.pathname === '/diag') {
     if (!authorized(req, url)) { res.writeHead(401); return res.end('Unauthorized'); }
     const { execFile } = require('child_process');
-    const cmd = `echo home=$HOME user=$(whoami); touch $HOME/.w && echo home-writable; free -m; ls ${BIN} | head; curl -s -m 15 -o /dev/null -w 'freemodel %{http_code} %{time_total}s\n' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" https://freemodel.in/v1/models; ps aux | head -20`;
+    const cmd = `for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; do printf '%s len=%s sha=%s head=%s\\n' $v "$(printenv $v | wc -c)" "$(printenv $v | tr -d '\\n' | sha256sum | cut -c1-12)" "$(printenv $v | cut -c1-3)"; done; echo home=$HOME user=$(whoami); touch $HOME/.w && echo home-writable; free -m; ls ${BIN} | head; curl -s -m 15 -o /dev/null -w 'freemodel %{http_code} %{time_total}s\n' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" https://freemodel.in/v1/models; ps aux | head -20`;
     return execFile('bash', ['-c', cmd], { env: process.env, timeout: 30000 }, (e, out, err) => {
       res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(out + err);
     });
