@@ -78,6 +78,8 @@ function startJob(prompt, model) {
     git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@github.com/${GITHUB_USER}/${REPO_NAME}.git"
     git fetch origin ${BRANCH}
     git checkout ${BRANCH}
+    git config user.name "${GITHUB_USER}"
+    git config user.email "228884956+${GITHUB_USER}@users.noreply.github.com"
     git reset --hard origin/${BRANCH}
     git clean -fd
     set +e
