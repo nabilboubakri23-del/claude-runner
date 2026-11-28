@@ -15,6 +15,12 @@ const BRANCH = 'main';
 const LOG = path.join(__dirname, 'run.log');
 const BIN = path.join(__dirname, 'node_modules', '.bin');
 
+// FreeModel keys are case-sensitive and start with lowercase "fm_"; phone keyboards
+// often capitalise the first letter, so normalise before anything uses them.
+for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
+  if (process.env[k]) process.env[k] = process.env[k].trim().replace(/^Fm_/, 'fm_');
+}
+
 let isRunning = false;
 let currentTask = null;
 let startTime = null;
