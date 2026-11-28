@@ -49,7 +49,7 @@ function startJob(prompt, model) {
   fs.writeFileSync(LOG, '');
   appendLog(`Task started: ${prompt}`);
 
-  const selectedModel = model || process.env.CLAUDE_MODEL || 'claude-sonnet-4-6';
+  const selectedModel = model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5';
   const fullPrompt = `${prompt}\n\nWork only inside this repository and follow its existing architecture. Never write secrets into files. When finished, verify the code (at least \`node --check\` on changed files), then run: git add -A && git commit -m "feat: update via claude" && git push origin ${BRANCH}`;
 
   const script = `
@@ -82,7 +82,18 @@ function startJob(prompt, model) {
 
   const child = spawn('bash', ['-c', script], {
     cwd: __dirname,
-    env: { ...process.env, PATH: `${BIN}:${process.env.PATH}`, USER_PROMPT: fullPrompt, MODEL_NAME: selectedModel },
+    env: {
+      ...process.env,
+      PATH: `${BIN}:${process.env.PATH}`,
+      USER_PROMPT: fullPrompt,
+      MODEL_NAME: selectedModel,
+      // Claude Code's background model must also be one the provider allows.
+      ANTHROPIC_MODEL: selectedModel,
+      ANTHROPIC_SMALL_FAST_MODEL: process.env.ANTHROPIC_SMALL_FAST_MODEL || 'claude-haiku-5.5',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || 'claude-haiku-5.5',
+      DISABLE_AUTOUPDATER: '1',
+      DISABLE_TELEMETRY: '1',
+    },
   });
   child.stdout.on('data', (d) => fs.appendFileSync(LOG, d));
   child.stderr.on('data', (d) => fs.appendFileSync(LOG, d));
@@ -130,7 +141,7 @@ http.createServer((req, res) => {
       if (!data.prompt || String(data.prompt).trim().length < 3) return json(res, 400, { error: 'Prompt required' });
       if (isRunning) return json(res, 409, { error: 'Claude Code is busy with another task; wait until it finishes.', currentTask });
       startJob(String(data.prompt), data.model);
-      return json(res, 200, { status: 'Started safely in background', model: data.model || process.env.CLAUDE_MODEL || 'claude-sonnet-4-6' });
+      return json(res, 200, { status: 'Started safely in background', model: data.model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5' });
     });
     return;
   }
