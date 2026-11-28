@@ -172,6 +172,26 @@ http.createServer((req, res) => {
   }
 
 
+  // Health check for the fallback chain: one tiny request straight to freellmapi.
+  if (req.method === 'GET' && url.pathname === '/fallback-test') {
+    if (!authorized(req, url)) { res.writeHead(401); return res.end('Unauthorized'); }
+    const st = freellm.state;
+    if (!st.available) return json(res, 503, { ready: false, error: st.error });
+    const payload = JSON.stringify({ model: url.searchParams.get('model') || 'claude-sonnet-4-5', max_tokens: 60,
+      messages: [{ role: 'user', content: 'Reply with one short sentence naming the model you are.' }] });
+    const t0 = Date.now();
+    const r = http.request({ host: '127.0.0.1', port: st.port, path: '/v1/messages', method: 'POST', timeout: 90000,
+      headers: { 'content-type': 'application/json', 'x-api-key': st.unifiedKey, 'anthropic-version': '2023-06-01', 'content-length': Buffer.byteLength(payload) } }, (up) => {
+      let b = ''; up.on('data', (c) => { b += c; }); up.on('end', () => {
+        let out; try { out = JSON.parse(b); } catch { out = b.slice(0, 500); }
+        json(res, 200, { status: up.statusCode, ms: Date.now() - t0, routed_by: up.headers['x-routed-via'] || up.headers['x-freeapi-provider'] || null, providers: st.providers, response: out });
+      });
+    });
+    r.on('timeout', () => r.destroy(new Error('timeout')));
+    r.on('error', (e) => json(res, 502, { error: e.message }));
+    return r.end(payload);
+  }
+
   if (req.method === 'POST' && url.pathname === '/retry-primary') {
     if (!authorized(req, url, req.headers['x-runner-secret'])) return json(res, 401, { error: 'Wrong secret' });
     forcePrimaryRetry();
