@@ -1,10 +1,23 @@
 # claude-runner
 Runs Claude Code jobs on Render against nabilboubakri23-del/NEO-BOT and pushes the result.
 
-Env: ANTHROPIC_BASE_URL, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GITHUB_TOKEN, RUNNER_SECRET, optional CLAUDE_MODEL.
+## AI providers (automatic failover)
+Claude Code talks to a local gateway (127.0.0.1:8787):
+1. **FreeModel** (real Claude, `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`) is always tried first.
+2. When FreeModel answers 402 / quota / 429 / 401 / 403 / 5xx, the same request goes to a bundled
+   **freellmapi** router (built on `npm install`), routing strategy `smartest`: best free model first,
+   then the next one as each runs out. FreeModel is retried after its cooldown (6 h for quota, Retry-After for 429).
 
-- `GET /health` – public ping
+Optional free provider keys for freellmapi (env): GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY,
+CEREBRAS_API_KEY, NVIDIA_API_KEY, COHERE_API_KEY, MISTRAL_API_KEY. Keyless providers work without any.
+
+## Env
+ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN (or ANTHROPIC_API_KEY), GITHUB_TOKEN, RUNNER_SECRET, CLAUDE_MODEL.
+
+## API
+- `GET /ping` – public ping
 - `POST /run` body `{"secret":"...","prompt":"...","model":"optional"}`
-- `GET /status` – busy flag, current task, last result
+- `GET /status` – busy flag, current task, last result, active AI provider
 - `GET /logs?secret=...` – last 6000 chars of the run log
+- `POST /cancel`, `POST /retry-primary` (header `x-runner-secret`)
 Smart keep-alive pings /ping every 10 minutes only while a job runs.

@@ -28,6 +28,12 @@ for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
   }
 }
 
+const freellm = require('./lib/freellm');
+const { createGateway, gatewayStatus, forcePrimaryRetry } = require('./lib/failover');
+const GATEWAY_PORT = parseInt(process.env.GATEWAY_PORT || '8787', 10);
+// Token Claude Code uses towards the local gateway; real keys stay in the gateway.
+const LOCAL_TOKEN = require('crypto').randomBytes(16).toString('hex');
+
 let isRunning = false;
 let currentTask = null;
 let startTime = null;
@@ -85,7 +91,7 @@ function startJob(prompt, model) {
     set +e
     echo "[runner] claude $(claude --version 2>&1) in $(pwd)"
     mkdir -p "$CLAUDE_HOME"
-    HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=380" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
+    HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=300" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
     CODE=$?
     # Safety net: push anything Claude left uncommitted or unpushed.
     if [ -n "$(git status --porcelain)" ]; then
@@ -99,17 +105,16 @@ function startJob(prompt, model) {
     exit $CODE
   `;
 
-  const child = spawn('bash', ['-c', script], {
-    cwd: WORK_DIR,
-    stdio: ['ignore', 'pipe', 'pipe'], // claude -p waits on an open stdin otherwise
-    detached: true,
-    env: {
+  const jobEnv = {
       ...process.env,
       PATH: `${BIN}:${process.env.PATH}`,
       USER_PROMPT: fullPrompt,
       MODEL_NAME: selectedModel,
       // Claude Code's background model must also be one the provider allows.
       ANTHROPIC_MODEL: selectedModel,
+      ANTHROPIC_BASE_URL: `http://127.0.0.1:${GATEWAY_PORT}`,
+      ANTHROPIC_AUTH_TOKEN: LOCAL_TOKEN,
+      CLAUDE_CODE_AUTO_MODE_SERVER: '0',
       ANTHROPIC_SMALL_FAST_MODEL: process.env.ANTHROPIC_SMALL_FAST_MODEL || 'claude-haiku-5.5',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || 'claude-haiku-5.5',
       DISABLE_AUTOUPDATER: '1',
@@ -117,7 +122,13 @@ function startJob(prompt, model) {
       // would make Claude Code's Bash tool start outside NEO-BOT.
       CLAUDE_HOME: path.join(WORK_DIR, 'claude-home'),
       DISABLE_TELEMETRY: '1',
-    },
+    };
+  delete jobEnv.ANTHROPIC_API_KEY; // conflicts with ANTHROPIC_AUTH_TOKEN in Claude Code
+  const child = spawn('bash', ['-c', script], {
+    cwd: WORK_DIR,
+    stdio: ['ignore', 'pipe', 'pipe'], // claude -p waits on an open stdin otherwise
+    detached: true,
+    env: jobEnv,
   });
   currentChild = child;
   const killer = setTimeout(() => { appendLog(`Time limit ${MAX_MINUTES} min reached, stopping.`); try { process.kill(-child.pid, 'SIGTERM'); } catch {} }, MAX_MINUTES * 60000);
@@ -147,6 +158,7 @@ http.createServer((req, res) => {
       busy: isRunning,
       task: currentTask,
       running_minutes: isRunning ? Math.round((Date.now() - startTime) / 60000) : 0,
+      ai: { ...gatewayStatus(), freellmapi_ready: freellm.state.available, freellmapi_providers: freellm.state.providers },
       node: process.version,
       last_result: lastResult,
     });
@@ -166,6 +178,12 @@ http.createServer((req, res) => {
     return execFile('bash', ['-c', cmd], { env: process.env, timeout: 30000 }, (e, out, err) => {
       res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(out + err);
     });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/retry-primary') {
+    if (!authorized(req, url, req.headers['x-runner-secret'])) return json(res, 401, { error: 'Wrong secret' });
+    forcePrimaryRetry();
+    return json(res, 200, { status: 'FreeModel will be tried on the next request' });
   }
 
   if (req.method === 'POST' && url.pathname === '/cancel') {
@@ -194,3 +212,8 @@ http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('Claude Code Runner v2 is Active');
 }).listen(PORT, () => console.log(`Runner listening on port ${PORT}`));
+
+// AI providers: freellmapi fallback router + local failover gateway.
+const sysLog = (l) => { try { appendLog(l); } catch {} console.log(l); };
+freellm.start(sysLog);
+createGateway({ getFallback: () => freellm.state, log: sysLog, port: GATEWAY_PORT });

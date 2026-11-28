@@ -1,9 +1,10 @@
 {
   "name": "claude-runner",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "private": true,
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "postinstall": "bash scripts/build-freellmapi.sh"
   },
   "engines": {
     "node": "22.x"
