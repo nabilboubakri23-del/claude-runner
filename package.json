@@ -1,0 +1,8 @@
+{
+  "name": "claude-runner",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "@anthropic-ai/claude-code": "1.0.51" }
+}
