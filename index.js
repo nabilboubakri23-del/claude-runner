@@ -68,7 +68,8 @@ function startJob(prompt, model) {
     git reset --hard origin/${BRANCH}
     git clean -fd
     set +e
-    NODE_OPTIONS="--max-old-space-size=380" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions
+    echo "[runner] starting claude $(claude --version 2>&1) as $(whoami) home=$HOME"
+    NODE_OPTIONS="--max-old-space-size=380" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
     CODE=$?
     # Safety net: push anything Claude left uncommitted or unpushed.
     if [ -n "$(git status --porcelain)" ]; then
@@ -137,6 +138,15 @@ http.createServer((req, res) => {
     const logs = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8') : 'No logs yet.';
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end(logs.slice(-6000));
+  }
+
+  if (req.method === 'GET' && url.pathname === '/diag') {
+    if (!authorized(req, url)) { res.writeHead(401); return res.end('Unauthorized'); }
+    const { execFile } = require('child_process');
+    const cmd = `echo home=$HOME user=$(whoami); touch $HOME/.w && echo home-writable; free -m; ls ${BIN} | head; curl -s -m 15 -o /dev/null -w 'freemodel %{http_code} %{time_total}s\n' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" https://freemodel.in/v1/models; ps aux | head -20`;
+    return execFile('bash', ['-c', cmd], { env: process.env, timeout: 30000 }, (e, out, err) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(out + err);
+    });
   }
 
   if (req.method === 'POST' && url.pathname === '/cancel') {
