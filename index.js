@@ -108,6 +108,7 @@ http.createServer((req, res) => {
       busy: isRunning,
       task: currentTask,
       running_minutes: isRunning ? Math.round((Date.now() - startTime) / 60000) : 0,
+      node: process.version,
       last_result: lastResult,
     });
   }
