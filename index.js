@@ -1,133 +1,139 @@
-// Claude Code Runner: keeps a Render free web service alive and runs Claude Code
-// jobs against the NEO-BOT repo, then commits and pushes the result.
+// Claude Code Runner v2 — runs Claude Code jobs against NEO-BOT on Render free.
+// Smart keep-alive (pings only while a job runs), execution lock, /status, /logs.
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.RUNNER_SECRET || '';
-const REPO = process.env.TARGET_REPO || 'nabilboubakri23-del/NEO-BOT';
-const BRANCH = process.env.TARGET_BRANCH || 'main';
-const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-4-6';
-const WORK = path.join(__dirname, 'work');
-const REPO_DIR = path.join(WORK, 'NEO-BOT');
-const LOG = path.join(WORK, 'run.log');
-const CLAUDE = path.join(__dirname, 'node_modules', '.bin', 'claude');
+const APP_URL = (process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+const GITHUB_USER = 'nabilboubakri23-del';
+const REPO_NAME = 'NEO-BOT';
+const BRANCH = 'main';
+const LOG = path.join(__dirname, 'run.log');
+const BIN = path.join(__dirname, 'node_modules', '.bin');
 
-fs.mkdirSync(WORK, { recursive: true });
-let job = null; // { id, prompt, startedAt, status, finishedAt }
-const history = [];
+let isRunning = false;
+let currentTask = null;
+let startTime = null;
+let lastResult = null;
 
-function log(line) {
-  const s = `[${new Date().toISOString()}] ${line}\n`;
-  fs.appendFileSync(LOG, s);
-  process.stdout.write(s);
+function appendLog(text) {
+  fs.appendFileSync(LOG, `[${new Date().toISOString()}] ${text}\n`);
 }
 
-function git(args, cwd = REPO_DIR) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+// Smart keep-alive: every 10 minutes, only while Claude Code is working.
+setInterval(() => {
+  if (!isRunning || !APP_URL) return;
+  https.get(`${APP_URL}/ping`, (res) => res.resume()).on('error', () => {});
+}, 10 * 60 * 1000);
+
+function json(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
 }
 
-function remoteUrl() {
-  return `https://x-access-token:${process.env.GITHUB_TOKEN}@github.com/${REPO}.git`;
-}
-
-function syncRepo() {
-  if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
-    execFileSync('git', ['clone', '--branch', BRANCH, remoteUrl(), REPO_DIR], { stdio: 'ignore' });
-  }
-  git(['remote', 'set-url', 'origin', remoteUrl()]);
-  git(['config', 'user.name', process.env.GIT_NAME || 'nabilboubakri23-del']);
-  git(['config', 'user.email', process.env.GIT_EMAIL || '228884956+nabilboubakri23-del@users.noreply.github.com']);
-  git(['fetch', 'origin', BRANCH]);
-  git(['checkout', BRANCH]);
-  git(['reset', '--hard', `origin/${BRANCH}`]);
-  git(['clean', '-fd']);
-}
-
-function runJob(prompt, commitMsg) {
-  const id = Date.now().toString(36);
-  job = { id, prompt, startedAt: new Date().toISOString(), status: 'running' };
-  log(`JOB ${id} START: ${prompt}`);
-  try { syncRepo(); } catch (e) {
-    log(`JOB ${id} repo sync failed: ${e.message}`);
-    return finish('failed');
-  }
-  const full = `${prompt}\n\nWork inside this repository only. Follow the existing architecture and conventions. Do not run git commit or git push yourself; the runner commits and pushes when you finish. Never write secrets into files.`;
-  const child = spawn(CLAUDE, ['--model', MODEL, '-p', full, '--dangerously-skip-permissions'], {
-    cwd: REPO_DIR, env: process.env,
-  });
-  const out = fs.createWriteStream(LOG, { flags: 'a' });
-  child.stdout.pipe(out); child.stderr.pipe(out);
-  child.on('error', (e) => { log(`JOB ${id} spawn error: ${e.message}`); finish('failed'); });
-  child.on('close', (code) => {
-    log(`JOB ${id} claude exited with code ${code}`);
-    if (code !== 0) return finish('failed');
-    try {
-      if (!git(['status', '--porcelain']).trim()) { log(`JOB ${id} no changes to commit`); return finish('no-changes'); }
-      git(['add', '-A']);
-      git(['commit', '-m', commitMsg || `claude: ${prompt.slice(0, 60)}`]);
-      git(['push', 'origin', BRANCH]);
-      log(`JOB ${id} pushed ${git(['rev-parse', '--short', 'HEAD']).trim()} to ${BRANCH}`);
-      finish('pushed');
-    } catch (e) { log(`JOB ${id} git failed: ${e.message}`); finish('failed'); }
-  });
-}
-
-function finish(status) {
-  job.status = status; job.finishedAt = new Date().toISOString();
-  history.unshift({ ...job }); history.splice(20);
-  log(`JOB ${job.id} END: ${status}`);
-  job = null;
-}
-
-function authed(req, url) {
+function authorized(req, url, bodySecret) {
   if (!SECRET) return false;
-  return req.headers['x-runner-secret'] === SECRET || url.searchParams.get('token') === SECRET;
+  return bodySecret === SECRET
+    || req.headers['x-runner-secret'] === SECRET
+    || url.searchParams.get('secret') === SECRET;
 }
 
-function send(res, code, body, type = 'application/json') {
-  res.writeHead(code, { 'Content-Type': type });
-  res.end(typeof body === 'string' ? body : JSON.stringify(body, null, 2));
+function startJob(prompt, model) {
+  isRunning = true;
+  currentTask = prompt;
+  startTime = Date.now();
+  fs.writeFileSync(LOG, '');
+  appendLog(`Task started: ${prompt}`);
+
+  const selectedModel = model || process.env.CLAUDE_MODEL || 'claude-sonnet-4-6';
+  const fullPrompt = `${prompt}\n\nWork only inside this repository and follow its existing architecture. Never write secrets into files. When finished, verify the code (at least \`node --check\` on changed files), then run: git add -A && git commit -m "feat: update via claude" && git push origin ${BRANCH}`;
+
+  const script = `
+    set -e
+    git config --global user.name "${GITHUB_USER}"
+    git config --global user.email "228884956+${GITHUB_USER}@users.noreply.github.com"
+    if [ ! -d "${REPO_NAME}/.git" ]; then
+      git clone "https://x-access-token:$GITHUB_TOKEN@github.com/${GITHUB_USER}/${REPO_NAME}.git"
+    fi
+    cd ${REPO_NAME}
+    git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@github.com/${GITHUB_USER}/${REPO_NAME}.git"
+    git fetch origin ${BRANCH}
+    git checkout ${BRANCH}
+    git reset --hard origin/${BRANCH}
+    git clean -fd
+    set +e
+    NODE_OPTIONS="--max-old-space-size=380" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions
+    CODE=$?
+    # Safety net: push anything Claude left uncommitted or unpushed.
+    if [ -n "$(git status --porcelain)" ]; then
+      git add -A && git commit -m "feat: update via claude"
+    fi
+    if [ -n "$(git log origin/${BRANCH}..HEAD --oneline)" ]; then
+      git push origin ${BRANCH} && echo "PUSHED $(git rev-parse --short HEAD)"
+    else
+      echo "NO CHANGES TO PUSH"
+    fi
+    exit $CODE
+  `;
+
+  const child = spawn('bash', ['-c', script], {
+    cwd: __dirname,
+    env: { ...process.env, PATH: `${BIN}:${process.env.PATH}`, USER_PROMPT: fullPrompt, MODEL_NAME: selectedModel },
+  });
+  child.stdout.on('data', (d) => fs.appendFileSync(LOG, d));
+  child.stderr.on('data', (d) => fs.appendFileSync(LOG, d));
+  child.on('close', (code) => {
+    appendLog(`Process exited with code ${code}`);
+    lastResult = { task: currentTask, exit_code: code, finished_at: new Date().toISOString() };
+    isRunning = false;
+    currentTask = null;
+    startTime = null;
+  });
 }
 
 http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
-  if (url.pathname === '/' || url.pathname === '/health') return send(res, 200, 'Claude Code Runner is Ready', 'text/plain');
-  if (!authed(req, url)) return send(res, 401, { error: 'unauthorized' });
+  const url = new URL(req.url, 'http://localhost');
 
-  if (url.pathname === '/status') return send(res, 200, { running: job, history });
-  if (url.pathname === '/log') {
-    const n = parseInt(url.searchParams.get('lines') || '200', 10);
-    const text = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').split('\n').slice(-n).join('\n') : '';
-    return send(res, 200, text, 'text/plain; charset=utf-8');
+  if (req.method === 'GET' && (url.pathname === '/ping' || url.pathname === '/health')) {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    return res.end('pong');
   }
-  if (url.pathname === '/run' && req.method === 'POST') {
+
+  if (req.method === 'GET' && url.pathname === '/status') {
+    return json(res, 200, {
+      busy: isRunning,
+      task: currentTask,
+      running_minutes: isRunning ? Math.round((Date.now() - startTime) / 60000) : 0,
+      last_result: lastResult,
+    });
+  }
+
+  if (req.method === 'GET' && (url.pathname === '/logs' || url.pathname === '/log')) {
+    if (!authorized(req, url)) { res.writeHead(401); return res.end('Unauthorized'); }
+    const logs = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8') : 'No logs yet.';
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end(logs.slice(-6000));
+  }
+
+  if (req.method === 'POST' && url.pathname === '/run') {
     let body = '';
     req.on('data', (c) => { body += c; if (body.length > 100000) req.destroy(); });
     req.on('end', () => {
-      let data = {};
-      try { data = JSON.parse(body || '{}'); } catch { return send(res, 400, { error: 'invalid json' }); }
-      if (!data.prompt) return send(res, 400, { error: 'prompt required' });
-      if (job) return send(res, 409, { error: 'a job is already running', running: job });
-      runJob(String(data.prompt), data.commit_message);
-      send(res, 202, { started: job && job.id });
+      let data;
+      try { data = JSON.parse(body || '{}'); } catch { return json(res, 400, { error: 'Invalid JSON' }); }
+      if (!authorized(req, url, data.secret)) return json(res, 401, { error: 'Wrong secret' });
+      if (!data.prompt || String(data.prompt).trim().length < 3) return json(res, 400, { error: 'Prompt required' });
+      if (isRunning) return json(res, 409, { error: 'Claude Code is busy with another task; wait until it finishes.', currentTask });
+      startJob(String(data.prompt), data.model);
+      return json(res, 200, { status: 'Started safely in background', model: data.model || process.env.CLAUDE_MODEL || 'claude-sonnet-4-6' });
     });
     return;
   }
-  send(res, 404, { error: 'not found' });
-}).listen(PORT, () => log(`Runner listening on ${PORT}`));
 
-// Heartbeat every 10 minutes so the free instance never spins down; it never
-// touches a running job.
-const SELF = process.env.RENDER_EXTERNAL_URL;
-if (SELF) {
-  setInterval(() => {
-    https.get(`${SELF}/health`, (r) => r.resume()).on('error', (e) => log(`heartbeat error: ${e.message}`));
-  }, 10 * 60 * 1000);
-}
-
-// Prepare the repo at boot so the first job starts fast.
-try { if (process.env.GITHUB_TOKEN) { syncRepo(); log('NEO-BOT repo ready'); } } catch (e) { log(`initial sync failed: ${e.message}`); }
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('Claude Code Runner v2 is Active');
+}).listen(PORT, () => console.log(`Runner listening on port ${PORT}`));
