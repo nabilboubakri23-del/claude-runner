@@ -1,6 +1,6 @@
 {
   "name": "claude-runner",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "scripts": {
     "start": "node index.js",
@@ -10,6 +10,6 @@
     "node": "22.x"
   },
   "dependencies": {
-    "@anthropic-ai/claude-code": "1.0.51"
+    "@anthropic-ai/claude-code": "2.1.332"
   }
 }
