@@ -13,6 +13,9 @@ const GITHUB_USER = 'nabilboubakri23-del';
 const REPO_NAME = 'NEO-BOT';
 const BRANCH = 'main';
 const LOG = path.join(__dirname, 'run.log');
+// Work outside this repo's git tree so Claude Code treats NEO-BOT as the project root.
+const WORK_DIR = path.join(process.env.HOME || '/tmp', 'work');
+fs.mkdirSync(WORK_DIR, { recursive: true });
 const BIN = path.join(__dirname, 'node_modules', '.bin');
 
 // FreeModel keys are case-sensitive and start with lowercase "fm_"; phone keyboards
@@ -78,7 +81,7 @@ function startJob(prompt, model) {
     git reset --hard origin/${BRANCH}
     git clean -fd
     set +e
-    echo "[runner] starting claude $(claude --version 2>&1) as $(whoami) home=$HOME"
+    echo "[runner] claude $(claude --version 2>&1) in $(pwd)"
     NODE_OPTIONS="--max-old-space-size=380" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
     CODE=$?
     # Safety net: push anything Claude left uncommitted or unpushed.
@@ -94,7 +97,7 @@ function startJob(prompt, model) {
   `;
 
   const child = spawn('bash', ['-c', script], {
-    cwd: __dirname,
+    cwd: WORK_DIR,
     stdio: ['ignore', 'pipe', 'pipe'], // claude -p waits on an open stdin otherwise
     detached: true,
     env: {
