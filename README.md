@@ -16,7 +16,8 @@ ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN (or ANTHROPIC_API_KEY), GITHUB_TOKEN, R
 
 ## API
 - `GET /ping` – public ping
-- `POST /run` body `{"secret":"...","prompt":"...","model":"optional"}`
+- `POST /run` body `{"secret":"...","prompt":"...","model":"optional","provider":"fallback (optional, skip FreeModel)"}`
+- `GET /fallback-test?secret=...` – one tiny request through freellmapi
 - `GET /status` – busy flag, current task, last result, active AI provider
 - `GET /logs?secret=...` – last 6000 chars of the run log
 - `POST /cancel`, `POST /retry-primary` (header `x-runner-secret`)

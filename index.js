@@ -63,7 +63,7 @@ function authorized(req, url, bodySecret) {
     || url.searchParams.get('secret') === SECRET;
 }
 
-function startJob(prompt, model) {
+function startJob(prompt, model, provider) {
   isRunning = true;
   currentTask = prompt;
   startTime = Date.now();
@@ -115,6 +115,8 @@ function startJob(prompt, model) {
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${GATEWAY_PORT}`,
       ANTHROPIC_AUTH_TOKEN: LOCAL_TOKEN,
       CLAUDE_CODE_AUTO_MODE_SERVER: '0',
+      // provider "fallback" skips FreeModel for this job (testing / saving tokens).
+      ...(provider === 'fallback' ? { ANTHROPIC_CUSTOM_HEADERS: 'x-runner-route: fallback' } : {}),
       ANTHROPIC_SMALL_FAST_MODEL: process.env.ANTHROPIC_SMALL_FAST_MODEL || 'claude-haiku-5.5',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || 'claude-haiku-5.5',
       DISABLE_AUTOUPDATER: '1',
@@ -215,7 +217,7 @@ http.createServer((req, res) => {
       if (!authorized(req, url, data.secret)) return json(res, 401, { error: 'Wrong secret' });
       if (!data.prompt || String(data.prompt).trim().length < 3) return json(res, 400, { error: 'Prompt required' });
       if (isRunning) return json(res, 409, { error: 'Claude Code is busy with another task; wait until it finishes.', currentTask });
-      startJob(String(data.prompt), data.model);
+      startJob(String(data.prompt), data.model, data.provider);
       return json(res, 200, { status: 'Started safely in background', model: data.model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5' });
     });
     return;
