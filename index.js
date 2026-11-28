@@ -63,6 +63,19 @@ function authorized(req, url, bodySecret) {
     || url.searchParams.get('secret') === SECRET;
 }
 
+// Final answer and pushed commit of the last job, read from its log (for /status clients such as NEO-BOT).
+function summarizeLog() {
+  const text = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8') : '';
+  let result = null;
+  for (const line of text.split('\n').reverse()) {
+    if (!line.includes('"type":"result"')) continue;
+    try { const r = JSON.parse(line.slice(line.indexOf('{'))); result = String(r.result ?? '').slice(0, 3000); break; } catch {}
+  }
+  const before = text.match(/\[runner\] head-before (\w+)/)?.[1];
+  const after = text.match(/\[runner\] head-after (\w+)/)?.[1];
+  return { result, commit: after && after !== before ? after : null };
+}
+
 function startJob(prompt, model, provider) {
   isRunning = true;
   currentTask = prompt;
@@ -90,6 +103,7 @@ function startJob(prompt, model, provider) {
     git clean -fd
     set +e
     echo "[runner] claude $(claude --version 2>&1) in $(pwd)"
+    echo "[runner] head-before $(git rev-parse --short HEAD)"
     mkdir -p "$CLAUDE_HOME"
     HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=300" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
     CODE=$?
@@ -102,6 +116,7 @@ function startJob(prompt, model, provider) {
     else
       echo "NO CHANGES TO PUSH"
     fi
+    git fetch -q origin ${BRANCH} && echo "[runner] head-after $(git rev-parse --short origin/${BRANCH})"
     exit $CODE
   `;
 
@@ -145,7 +160,8 @@ function startJob(prompt, model, provider) {
     clearTimeout(killer);
     currentChild = null;
     appendLog(`Process exited with code ${code}`);
-    lastResult = { task: currentTask, exit_code: code, finished_at: new Date().toISOString() };
+    lastResult = { task: currentTask, exit_code: code, finished_at: new Date().toISOString(),
+      duration_s: Math.round((Date.now() - startTime) / 1000), ...summarizeLog() };
     isRunning = false;
     currentTask = null;
     startTime = null;
