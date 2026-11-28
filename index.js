@@ -19,6 +19,8 @@ let isRunning = false;
 let currentTask = null;
 let startTime = null;
 let lastResult = null;
+let currentChild = null;
+const MAX_MINUTES = parseInt(process.env.MAX_JOB_MINUTES || '60', 10);
 
 function appendLog(text) {
   fs.appendFileSync(LOG, `[${new Date().toISOString()}] ${text}\n`);
@@ -82,6 +84,8 @@ function startJob(prompt, model) {
 
   const child = spawn('bash', ['-c', script], {
     cwd: __dirname,
+    stdio: ['ignore', 'pipe', 'pipe'], // claude -p waits on an open stdin otherwise
+    detached: true,
     env: {
       ...process.env,
       PATH: `${BIN}:${process.env.PATH}`,
@@ -95,9 +99,13 @@ function startJob(prompt, model) {
       DISABLE_TELEMETRY: '1',
     },
   });
+  currentChild = child;
+  const killer = setTimeout(() => { appendLog(`Time limit ${MAX_MINUTES} min reached, stopping.`); try { process.kill(-child.pid, 'SIGTERM'); } catch {} }, MAX_MINUTES * 60000);
   child.stdout.on('data', (d) => fs.appendFileSync(LOG, d));
   child.stderr.on('data', (d) => fs.appendFileSync(LOG, d));
   child.on('close', (code) => {
+    clearTimeout(killer);
+    currentChild = null;
     appendLog(`Process exited with code ${code}`);
     lastResult = { task: currentTask, exit_code: code, finished_at: new Date().toISOString() };
     isRunning = false;
@@ -129,6 +137,14 @@ http.createServer((req, res) => {
     const logs = fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8') : 'No logs yet.';
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end(logs.slice(-6000));
+  }
+
+  if (req.method === 'POST' && url.pathname === '/cancel') {
+    if (!authorized(req, url, req.headers['x-runner-secret'])) return json(res, 401, { error: 'Wrong secret' });
+    if (!currentChild) return json(res, 200, { status: 'Nothing running' });
+    try { process.kill(-currentChild.pid, 'SIGTERM'); } catch {}
+    appendLog('Cancelled by user.');
+    return json(res, 200, { status: 'Cancel signal sent' });
   }
 
   if (req.method === 'POST' && url.pathname === '/run') {
