@@ -32,3 +32,8 @@ The runner packages `./out`: one file or a one-tap HTML page as-is, several file
 - repo jobs (NEO-BOT edits): ponytail, ponytail-review, and addyosmani/agent-skills (debugging, code review, security, incremental implementation, simplification).
 - make jobs: anthropics/skills (frontend-design, theme-factory, docx, pdf, xlsx, pptx), emilkowalski/skills (design and animation), agent-skills (frontend UI, accessibility, performance).
 Not added on purpose: Playwright MCP (Chromium too heavy for 512 MB), claude-mem (needs a persistent worker), OmniRoute / FreeLLMAPI (the runner already has its own failover gateway), Graphify (Python 3.11 + uv, little gain here).
+
+## Editing files and sites (v2.5)
+`POST /run` with `mode: "make"` also accepts:
+- `inputs`: up to 5 files `[{ "name": "guide.docx", "data": "<base64>" }]`, 15 MB total. They land in `./in`; Claude edits them and returns them in the same format.
+- `site`: the slug of a website on neo-sites. Its files are copied to `./in/site`, delivery becomes `live`, and the edited site replaces the old one at the same link.

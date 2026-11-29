@@ -80,18 +80,20 @@ function summarizeLog() {
   return { result, commit: after && after !== before ? after : null };
 }
 
-function startJob(prompt, model, provider, mode = 'repo', delivery = 'auto') {
+function startJob(prompt, model, provider, mode = 'repo', delivery = 'auto', prepared = {}) {
   isRunning = true;
   currentTask = prompt;
   startTime = Date.now();
   fs.writeFileSync(LOG, '');
   appendLog(`Task started: ${prompt}`);
+  if (prepared.inputs && prepared.inputs.length) appendLog(`[runner] inputs: ${prepared.inputs.join(', ')}`);
+  if (prepared.site) appendLog(`[runner] editing live site ${prepared.site}`);
 
   const selectedModel = model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5';
   const isMake = mode === 'make';
   const repoPrompt = `${prompt}\n\nWork only inside this repository and follow its existing architecture. Use the ponytail skill (smallest complete change) and your other installed skills when they fit. Never write secrets into files. When finished, verify the code (at least \`node --check\` on changed files), then run: git add -A && git commit -m "feat: update via claude" && git push origin ${BRANCH}`;
 
-  const fullPrompt = isMake ? make.buildPrompt(prompt, delivery) : repoPrompt;
+  const fullPrompt = isMake ? make.buildPrompt(prompt, delivery, prepared) : repoPrompt;
   // Skills vendored by scripts/fetch-skills.sh: repo jobs and make jobs get different sets.
   const skillsSrc = path.join(__dirname, 'skills', isMake ? 'make' : 'repo');
   const claudeCmd = `mkdir -p "$CLAUDE_HOME/.claude" && rm -rf "$CLAUDE_HOME/.claude/skills"
@@ -99,7 +101,7 @@ function startJob(prompt, model, provider, mode = 'repo', delivery = 'auto') {
     HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=300" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose`;
   // make: empty folder, no repository, nothing pushed by Claude.
   const makeScript = `
-    rm -rf "${MAKE_DIR}" && mkdir -p "${MAKE_DIR}/out" && cd "${MAKE_DIR}"
+    cd "${MAKE_DIR}"  # prepared by make.prepareJob (./out, ./in)
     echo "[runner] make (${delivery}) with claude $(claude --version 2>&1) in $(pwd)"
     ${claudeCmd}
   `;
@@ -182,7 +184,7 @@ function startJob(prompt, model, provider, mode = 'repo', delivery = 'auto') {
     let made = null;
     if (isMake) {
       try {
-        made = make.packageResult(MAKE_DIR, delivery, ARTIFACT_DIR, appendLog);
+        made = make.packageResult(MAKE_DIR, delivery, ARTIFACT_DIR, appendLog, prepared);
         lastArtifact = made.artifact || null;
       } catch (e) {
         appendLog(`[runner] packaging failed: ${e.message}`);
@@ -191,7 +193,7 @@ function startJob(prompt, model, provider, mode = 'repo', delivery = 'auto') {
     }
     lastResult = { task: currentTask, mode, exit_code: code, finished_at: new Date().toISOString(),
       duration_s: Math.round((Date.now() - startTime) / 1000), ...summary,
-      ...(isMake ? { commit: null, delivery: made.delivery, link: made.link || null, files: made.files || [], error: made.error || null,
+      ...(isMake ? { commit: null, inputs: prepared.inputs || [], site: prepared.site || null, delivery: made.delivery, link: made.link || null, files: made.files || [], error: made.error || null,
         artifact: made.artifact ? { name: made.artifact.name, size: made.artifact.size, mime: made.artifact.mime } : null } : {}) };
     isRunning = false;
     currentTask = null;
@@ -271,7 +273,7 @@ http.createServer((req, res) => {
 
   if (req.method === 'POST' && url.pathname === '/run') {
     let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 100000) req.destroy(); });
+    req.on('data', (c) => { body += c; if (body.length > 25 * 1024 * 1024) req.destroy(); }); // make jobs may carry files (base64)
     req.on('end', () => {
       let data;
       try { data = JSON.parse(body || '{}'); } catch { return json(res, 400, { error: 'Invalid JSON' }); }
@@ -279,9 +281,15 @@ http.createServer((req, res) => {
       if (!data.prompt || String(data.prompt).trim().length < 3) return json(res, 400, { error: 'Prompt required' });
       if (isRunning) return json(res, 409, { error: 'Claude Code is busy with another task; wait until it finishes.', currentTask });
       const mode = data.mode === 'make' ? 'make' : 'repo';
-      const delivery = make.normalizeDelivery(data.delivery);
-      startJob(String(data.prompt), data.model, data.provider, mode, delivery);
-      return json(res, 200, { status: 'Started safely in background', mode, ...(mode === 'make' ? { delivery } : {}), model: data.model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5' });
+      let delivery = make.normalizeDelivery(data.delivery);
+      let prepared = {};
+      if (mode === 'make') {
+        try { prepared = make.prepareJob(MAKE_DIR, { inputs: data.inputs, site: data.site }, appendLog); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+        if (prepared.site) delivery = 'live'; // editing a live site publishes it again at the same link
+      }
+      startJob(String(data.prompt), data.model, data.provider, mode, delivery, prepared);
+      return json(res, 200, { status: 'Started safely in background', mode, ...(mode === 'make' ? { delivery, inputs: prepared.inputs, site: prepared.site } : {}), model: data.model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5' });
     });
     return;
   }
