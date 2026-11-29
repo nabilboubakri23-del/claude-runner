@@ -22,3 +22,7 @@ ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN (or ANTHROPIC_API_KEY), GITHUB_TOKEN, R
 - `GET /logs?secret=...` – last 6000 chars of the run log
 - `POST /cancel`, `POST /retry-primary` (header `x-runner-secret`)
 Smart keep-alive pings /ping every 10 minutes only while a job runs.
+
+## Make jobs (v2.3)
+`POST /run` with `"mode":"make"` and `"delivery":"auto|text|file|html|zip|live"` runs Claude in an empty folder (no NEO-BOT clone, no GITHUB_TOKEN for Claude).
+The runner packages `./out`: one file or a one-tap HTML page as-is, several files as a zip (`GET /artifact`), or `live` publishes to `nabilboubakri23-del/neo-sites/<slug>/` on GitHub Pages and returns the link in `/status` → `last_result.link`.

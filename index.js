@@ -29,6 +29,10 @@ for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
 }
 
 const freellm = require('./lib/freellm');
+const make = require('./lib/make');
+const MAKE_DIR = path.join(WORK_DIR, 'make');
+const ARTIFACT_DIR = path.join(WORK_DIR, 'artifact');
+let lastArtifact = null; // { path, name, size, mime } of the last make job
 const { createGateway, gatewayStatus, forcePrimaryRetry } = require('./lib/failover');
 const GATEWAY_PORT = parseInt(process.env.GATEWAY_PORT || '8787', 10);
 // Token Claude Code uses towards the local gateway; real keys stay in the gateway.
@@ -76,7 +80,7 @@ function summarizeLog() {
   return { result, commit: after && after !== before ? after : null };
 }
 
-function startJob(prompt, model, provider) {
+function startJob(prompt, model, provider, mode = 'repo', delivery = 'auto') {
   isRunning = true;
   currentTask = prompt;
   startTime = Date.now();
@@ -84,9 +88,19 @@ function startJob(prompt, model, provider) {
   appendLog(`Task started: ${prompt}`);
 
   const selectedModel = model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5';
-  const fullPrompt = `${prompt}\n\nWork only inside this repository and follow its existing architecture. Never write secrets into files. When finished, verify the code (at least \`node --check\` on changed files), then run: git add -A && git commit -m "feat: update via claude" && git push origin ${BRANCH}`;
+  const isMake = mode === 'make';
+  const repoPrompt = `${prompt}\n\nWork only inside this repository and follow its existing architecture. Never write secrets into files. When finished, verify the code (at least \`node --check\` on changed files), then run: git add -A && git commit -m "feat: update via claude" && git push origin ${BRANCH}`;
 
-  const script = `
+  const fullPrompt = isMake ? make.buildPrompt(prompt, delivery) : repoPrompt;
+  const claudeCmd = `mkdir -p "$CLAUDE_HOME"
+    HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=300" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose`;
+  // make: empty folder, no repository, nothing pushed by Claude.
+  const makeScript = `
+    rm -rf "${MAKE_DIR}" && mkdir -p "${MAKE_DIR}/out" && cd "${MAKE_DIR}"
+    echo "[runner] make (${delivery}) with claude $(claude --version 2>&1) in $(pwd)"
+    ${claudeCmd}
+  `;
+  const script = isMake ? makeScript : `
     set -e
     git config --global user.name "${GITHUB_USER}"
     git config --global user.email "228884956+${GITHUB_USER}@users.noreply.github.com"
@@ -104,8 +118,7 @@ function startJob(prompt, model, provider) {
     set +e
     echo "[runner] claude $(claude --version 2>&1) in $(pwd)"
     echo "[runner] head-before $(git rev-parse --short HEAD)"
-    mkdir -p "$CLAUDE_HOME"
-    HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=300" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose
+    ${claudeCmd}
     CODE=$?
     # Safety net: push anything Claude left uncommitted or unpushed.
     if [ -n "$(git status --porcelain)" ]; then
@@ -146,6 +159,8 @@ function startJob(prompt, model, provider) {
       DISABLE_TELEMETRY: '1',
     };
   delete jobEnv.ANTHROPIC_API_KEY; // conflicts with ANTHROPIC_AUTH_TOKEN in Claude Code
+  if (isMake) delete jobEnv.GITHUB_TOKEN; // Claude never touches GitHub in make jobs; the runner publishes
+  if (isMake) lastArtifact = null;
   const child = spawn('bash', ['-c', script], {
     cwd: WORK_DIR,
     stdio: ['ignore', 'pipe', 'pipe'], // claude -p waits on an open stdin otherwise
@@ -160,8 +175,21 @@ function startJob(prompt, model, provider) {
     clearTimeout(killer);
     currentChild = null;
     appendLog(`Process exited with code ${code}`);
-    lastResult = { task: currentTask, exit_code: code, finished_at: new Date().toISOString(),
-      duration_s: Math.round((Date.now() - startTime) / 1000), ...summarizeLog() };
+    const summary = summarizeLog();
+    let made = null;
+    if (isMake) {
+      try {
+        made = make.packageResult(MAKE_DIR, delivery, ARTIFACT_DIR, appendLog);
+        lastArtifact = made.artifact || null;
+      } catch (e) {
+        appendLog(`[runner] packaging failed: ${e.message}`);
+        made = { delivery, error: e.message };
+      }
+    }
+    lastResult = { task: currentTask, mode, exit_code: code, finished_at: new Date().toISOString(),
+      duration_s: Math.round((Date.now() - startTime) / 1000), ...summary,
+      ...(isMake ? { commit: null, delivery: made.delivery, link: made.link || null, files: made.files || [], error: made.error || null,
+        artifact: made.artifact ? { name: made.artifact.name, size: made.artifact.size, mime: made.artifact.mime } : null } : {}) };
     isRunning = false;
     currentTask = null;
     startTime = null;
@@ -194,6 +222,15 @@ http.createServer((req, res) => {
     return res.end(logs.slice(-6000));
   }
 
+
+  // File produced by the last make job (single file, html page or zip).
+  if (req.method === 'GET' && url.pathname === '/artifact') {
+    if (!authorized(req, url)) { res.writeHead(401); return res.end('Unauthorized'); }
+    if (!lastArtifact || !fs.existsSync(lastArtifact.path)) return json(res, 404, { error: 'No file from the last job' });
+    res.writeHead(200, { 'Content-Type': lastArtifact.mime, 'Content-Length': lastArtifact.size,
+      'X-Filename': encodeURIComponent(lastArtifact.name), 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(lastArtifact.name)}` });
+    return fs.createReadStream(lastArtifact.path).pipe(res);
+  }
 
   // Health check for the fallback chain: one tiny request straight to freellmapi.
   if (req.method === 'GET' && url.pathname === '/fallback-test') {
@@ -238,8 +275,10 @@ http.createServer((req, res) => {
       if (!authorized(req, url, data.secret)) return json(res, 401, { error: 'Wrong secret' });
       if (!data.prompt || String(data.prompt).trim().length < 3) return json(res, 400, { error: 'Prompt required' });
       if (isRunning) return json(res, 409, { error: 'Claude Code is busy with another task; wait until it finishes.', currentTask });
-      startJob(String(data.prompt), data.model, data.provider);
-      return json(res, 200, { status: 'Started safely in background', model: data.model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5' });
+      const mode = data.mode === 'make' ? 'make' : 'repo';
+      const delivery = make.normalizeDelivery(data.delivery);
+      startJob(String(data.prompt), data.model, data.provider, mode, delivery);
+      return json(res, 200, { status: 'Started safely in background', mode, ...(mode === 'make' ? { delivery } : {}), model: data.model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5' });
     });
     return;
   }
