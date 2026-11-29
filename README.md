@@ -26,3 +26,9 @@ Smart keep-alive pings /ping every 10 minutes only while a job runs.
 ## Make jobs (v2.3)
 `POST /run` with `"mode":"make"` and `"delivery":"auto|text|file|html|zip|live"` runs Claude in an empty folder (no NEO-BOT clone, no GITHUB_TOKEN for Claude).
 The runner packages `./out`: one file or a one-tap HTML page as-is, several files as a zip (`GET /artifact`), or `live` publishes to `nabilboubakri23-del/neo-sites/<slug>/` on GitHub Pages and returns the link in `/status` → `last_result.link`.
+
+## Skills (v2.4)
+`scripts/fetch-skills.sh` (postinstall) vendors pinned Claude Code skills into `skills/` and each job copies its set into Claude's home:
+- repo jobs (NEO-BOT edits): ponytail, ponytail-review, and addyosmani/agent-skills (debugging, code review, security, incremental implementation, simplification).
+- make jobs: anthropics/skills (frontend-design, theme-factory, docx, pdf, xlsx, pptx), emilkowalski/skills (design and animation), agent-skills (frontend UI, accessibility, performance).
+Not added on purpose: Playwright MCP (Chromium too heavy for 512 MB), claude-mem (needs a persistent worker), OmniRoute / FreeLLMAPI (the runner already has its own failover gateway), Graphify (Python 3.11 + uv, little gain here).

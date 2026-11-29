@@ -89,10 +89,13 @@ function startJob(prompt, model, provider, mode = 'repo', delivery = 'auto') {
 
   const selectedModel = model || process.env.CLAUDE_MODEL || 'claude-haiku-5.5';
   const isMake = mode === 'make';
-  const repoPrompt = `${prompt}\n\nWork only inside this repository and follow its existing architecture. Never write secrets into files. When finished, verify the code (at least \`node --check\` on changed files), then run: git add -A && git commit -m "feat: update via claude" && git push origin ${BRANCH}`;
+  const repoPrompt = `${prompt}\n\nWork only inside this repository and follow its existing architecture. Use the ponytail skill (smallest complete change) and your other installed skills when they fit. Never write secrets into files. When finished, verify the code (at least \`node --check\` on changed files), then run: git add -A && git commit -m "feat: update via claude" && git push origin ${BRANCH}`;
 
   const fullPrompt = isMake ? make.buildPrompt(prompt, delivery) : repoPrompt;
-  const claudeCmd = `mkdir -p "$CLAUDE_HOME"
+  // Skills vendored by scripts/fetch-skills.sh: repo jobs and make jobs get different sets.
+  const skillsSrc = path.join(__dirname, 'skills', isMake ? 'make' : 'repo');
+  const claudeCmd = `mkdir -p "$CLAUDE_HOME/.claude" && rm -rf "$CLAUDE_HOME/.claude/skills"
+    if [ -d "${skillsSrc}" ]; then cp -r "${skillsSrc}" "$CLAUDE_HOME/.claude/skills" && echo "[runner] skills: $(ls "$CLAUDE_HOME/.claude/skills" | tr '\\n' ' ')"; fi
     HOME="$CLAUDE_HOME" CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1 PWD="$(pwd)" NODE_OPTIONS="--max-old-space-size=300" claude --model "$MODEL_NAME" -p "$USER_PROMPT" --dangerously-skip-permissions --output-format stream-json --verbose`;
   // make: empty folder, no repository, nothing pushed by Claude.
   const makeScript = `
